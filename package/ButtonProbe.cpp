@@ -142,9 +142,9 @@ uint32_t pressed() {
     uint32_t mask = 0;
     if (!br_read8(gObs.va, &gArb, gPon, kRtSts, &pon)) {
         if (pon & kPowerBit) mask |= kReportPower;
-        if (pon & kResinBit) mask |= kReportVolumeDown;
+        if (pon & kResinBit) mask |= kReportVolumeUp;
     }
-    if (gGpio >= 0 && !br_read8(gObs.va, &gArb, gGpio, kRtSts, &gpio) && !(gpio & kGpioBit)) mask |= kReportVolumeUp;
+    if (gGpio >= 0 && !br_read8(gObs.va, &gArb, gGpio, kRtSts, &gpio) && !(gpio & kGpioBit)) mask |= kReportVolumeDown;
     return mask;
 }
 
