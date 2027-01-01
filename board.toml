@@ -15,7 +15,8 @@
 
 ["userdata"]
 "first_lba" = 3094592
-"last_lba" = 64007162
+"last_lba" = 257745912
+# 1 TB sheng SKU (userdata = 0xF2DABB9000 bytes, 4096-byte LBAs); the 256 GiB SKU ends at 64007162.
 "lba_bytes" = 4096
 
 
