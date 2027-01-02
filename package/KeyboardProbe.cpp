@@ -164,6 +164,11 @@ struct Keyboard {
     uint32_t authSinceEpoch, coverCycles;
     uint64_t hallDue, hallPoll;   // milliseconds
     uint64_t lastInputMs, lastTypingKeyMs, lastUserActivityMs, detachDueMs, cycleDueMs;
+    // Sleep-request mailbox and whether the worker has run the suspend half (sheng_keyboard_sleep / keyboardSleepWake).
+    volatile uint32_t sleepWanted, sleepRequests, sleepApplied;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    IONotifier *sleepNotifier;
+#endif
     KeyboardService service;
     IOService *hid;
     bool classRegistered;
@@ -471,11 +476,12 @@ bool loadImage() {
 bool registerClass() {
     Keyboard *kb = gKb;
     if (kb->classRegistered) return true;
-    if (OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily")) return false;
+    kern_return_t load = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
+    if (load) { IOLog("sheng keyboard: registerClass failed: IOHIDFamily load status %d\n", (int)load); return false; }
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
-    if (!handle) return false;
+    if (!handle) { IOLog("sheng keyboard: registerClass failed: preModLoad\n"); return false; }
     sheng_keyboard_cover_static_init();
-    if (OSMetaClass::postModLoad(handle)) return false;
+    if (OSMetaClass::postModLoad(handle)) { IOLog("sheng keyboard: registerClass failed: postModLoad\n"); return false; }
     kb->classRegistered = true;
     return true;
 }
@@ -488,15 +494,18 @@ void ledRequest(void *, uint8_t caps) {
 }
 
 IOService *createHid() {
-    if (!registerClass()) return nullptr;
+    if (!registerClass()) { IOLog("sheng keyboard: createHid: registerClass failed\n"); return nullptr; }
     OSDictionary *match = IOService::serviceMatching("IOHIDResource");
+    if (!match) IOLog("sheng keyboard: createHid: no IOHIDResource match dictionary\n");
     IOService *resource = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
+    if (!resource) IOLog("sheng keyboard: createHid: IOHIDResource not found\n");
     IOService *device = resource ? sheng_keyboard_cover_allocate() : nullptr;
     bool started = false, attached = false;
     if (device && device->init()) {
         attached = device->attach(resource);
         started = attached && device->start(resource);
     }
+    if (!started) IOLog("sheng keyboard: createHid: device start failed (device %p attached %d)\n", device, attached ? 1 : 0);
     if (!started && device) {
         if (attached) device->detach(resource);
         OSSafeReleaseNULL(device);
@@ -1029,6 +1038,28 @@ struct KeyboardIO {
         setOutput(PinSleep, false); IOSleep(10);
         setOutput(PinSleep, true); IOSleep(25);
     }
+    // Display sleep / system sleep: quiesce the controller (touchpad and keyboard off, then PinSleep low) so the
+    // wake path can re-handshake instead of leaving the touchpad unresponsive. Mirrors the WN8030 sequence.
+    void suspend() const {
+        Keyboard *kb = gKb;
+        if (kb->link.attached) {
+            (void)control(WN8030_CMD_TOUCHPAD, 0);
+            (void)control(WN8030_CMD_INDICATOR, WN8030_LED_CAPS_OFF);
+            (void)control(WN8030_CMD_INDICATOR, WN8030_LED_MIC_OFF);
+            (void)control(WN8030_CMD_BACKLIGHT, 0);
+            (void)control(WN8030_CMD_KEYBOARD_POWER, 0);
+        }
+        setOutput(PinSleep, false);
+        IOLog("sheng keyboard: suspended for sleep (attached %d)\n", kb->link.attached ? 1 : 0);
+    }
+    bool resume() const {
+        Keyboard *kb = gKb;
+        setOutput(PinSleep, true);
+        IOSleep(25);
+        const bool ok = !kb->link.attached || control(WN8030_CMD_KEYBOARD_POWER, 1);
+        IOLog("sheng keyboard: resume after sleep (%s, attached %d)\n", ok ? "awake" : "failed", kb->link.attached ? 1 : 0);
+        return ok;
+    }
     // A reload is the service's answer to three failed reads or commands in a row: the controller side stopped answering.
     bool recover() const {
         Keyboard *kb = gKb;
@@ -1043,12 +1074,61 @@ struct KeyboardIO {
     }
 };
 
+extern "C" void sheng_keyboard_sleep(int sleeping) {
+    Keyboard *kb = gKb;
+    if (!kb) return;
+    __atomic_store_n(&kb->sleepWanted, sleeping ? 1u : 0u, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&kb->sleepRequests, 1u, __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&gWake);
+}
+
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+IOReturn keyboardSleepWake(void *, void *, natural_t message, IOService *, void *, vm_size_t) {
+    Keyboard *kb = gKb;
+    if (!kb) return kIOReturnSuccess;
+    if (message == kIOMessageSystemWillSleep) {
+        sheng_keyboard_sleep(1);
+        for (unsigned i = 0; i < 30 && !__atomic_load_n(&kb->sleepApplied, __ATOMIC_ACQUIRE); ++i) IOSleep(5);
+    } else if (message == kIOMessageSystemWillNotSleep || message == kIOMessageSystemHasPoweredOn) {
+        sheng_keyboard_sleep(0);
+    }
+    return kIOReturnSuccess;
+}
+#endif
+
 void serve() {
     Keyboard *kb = gKb;
     KeyboardIO io;
     kb->hallPoll = nowMs() + kHallPollMs;
     kb->service.keepalive = nowMs() + KeyboardService::keepaliveMs;
     for (;;) {
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (!kb->sleepNotifier && IOService::getPMRootDomain())
+            kb->sleepNotifier = registerSleepWakeInterest(keyboardSleepWake, nullptr, nullptr);
+#endif
+        const uint32_t sleepSeq = __atomic_load_n(&kb->sleepRequests, __ATOMIC_ACQUIRE);
+        const bool sysSleeping = &sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0;
+        const bool wantSleep = __atomic_load_n(&kb->sleepWanted, __ATOMIC_ACQUIRE) != 0 || sysSleeping || displayBlanked();
+        const bool wasSuspended = kb->service.suspended;
+        kb->service.setSuspended(wantSleep, io);
+        __atomic_store_n(&kb->sleepApplied, kb->service.suspended ? 1u : 0u, __ATOMIC_RELEASE);
+        if (wasSuspended && !kb->service.suspended) {
+            kb->hallPending = false;
+            readHall();
+            kb->hallPoll = nowMs() + kHallPollMs;
+        }
+        if (kb->service.suspended) {
+            // A display wake has no keyboard-side notifier: re-check the live blank state once a second.
+            assert_wait_deadline((event_t)&gWake, THREAD_UNINT, deadlineMs(kHallPollMs));
+            const bool sleepNow = __atomic_load_n(&kb->sleepWanted, __ATOMIC_ACQUIRE) != 0 ||
+                (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE) != 0) ||
+                displayBlanked();
+            if (sleepNow != kb->service.suspended ||
+                sleepSeq != __atomic_load_n(&kb->sleepRequests, __ATOMIC_ACQUIRE))
+                clear_wait(current_thread(), THREAD_AWAKENED);
+            else thread_block(THREAD_CONTINUE_NULL);
+            continue;
+        }
         const uint32_t hall = __atomic_load_n(&kb->hallIrqs, __ATOMIC_ACQUIRE);
         if (hall != kb->hallSeen) {
             kb->hallSeen = hall;

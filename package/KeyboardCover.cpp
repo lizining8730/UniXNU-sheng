@@ -213,15 +213,19 @@ public:
     }
     bool start(IOService *provider) override {
         inputLoop = IOWorkLoop::workLoop();
-        if (!inputLoop) return false;
+        if (!inputLoop) { IOLog("sheng keyboard: trackpad start stage 1 failed: workLoop\n"); return false; }
         gate = IOCommandGate::commandGate(this);
-        if (!gate || inputLoop->addEventSource(gate) != kIOReturnSuccess) return false;
+        if (!gate) { IOLog("sheng keyboard: trackpad start stage 2 failed: commandGate\n"); return false; }
+        if (inputLoop->addEventSource(gate) != kIOReturnSuccess) {
+            IOLog("sheng keyboard: trackpad start stage 2 failed: addEventSource\n"); return false;
+        }
         gateAdded = true;
         inputReport = IOBufferMemoryDescriptor::withCapacity(kLongestTrackpadReport, kIODirectionNone);
-        if (!inputReport) return false;
-        if (!setProperty("Built-In", true)) return false;
-        if (!IOHIDDevice::start(provider)) return false;
+        if (!inputReport) { IOLog("sheng keyboard: trackpad start stage 3 failed: inputReport\n"); return false; }
+        if (!setProperty("Built-In", true)) { IOLog("sheng keyboard: trackpad start stage 4 failed: Built-In property\n"); return false; }
+        if (!IOHIDDevice::start(provider)) { IOLog("sheng keyboard: trackpad start stage 5 failed: IOHIDDevice::start\n"); return false; }
         native_keyboard_hid_stats[0] = native_keyboard_hid_stats[0] + 1;
+        IOLog("sheng keyboard: trackpad started\n");
         return true;
     }
     void stop(IOService *provider) override {
@@ -404,12 +408,19 @@ public:
         // ShengKeyboardCover, and terminate + release the child if parent registration fails.
         trackpad = new ShengTrackpadCover;
         IOService *tpService = trackpad;
-        bool tpAttached = false, tpStarted = false;
-        if (tpService && tpService->init()) {
-            tpAttached = tpService->attach(provider);
-            tpStarted = tpAttached && tpService->start(provider);
+        bool tpInitialized = false, tpAttached = false, tpStarted = false;
+        if (tpService) {
+            tpInitialized = tpService->init();
+            if (tpInitialized) {
+                tpAttached = tpService->attach(provider);
+                if (tpAttached) tpStarted = tpService->start(provider);
+            }
         }
         if (!tpStarted) {
+            if (!tpService) IOLog("sheng keyboard: cover touchpad start failed: no object\n");
+            else if (!tpInitialized) IOLog("sheng keyboard: cover touchpad start failed: init\n");
+            else if (!tpAttached) IOLog("sheng keyboard: cover touchpad start failed: attach\n");
+            else IOLog("sheng keyboard: cover touchpad start failed: start\n");
             // The keyboard (verified on hardware) does not depend on the trackpad: it starts without one.
             if (tpAttached) tpService->detach(provider);
             OSSafeReleaseNULL(trackpad);
