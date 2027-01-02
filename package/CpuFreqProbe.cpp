@@ -84,6 +84,7 @@ extern volatile uint32_t native_thermal_lmh[3][8] __attribute__((weak_import));
 extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern volatile uint32_t native_external_display_active __attribute__((weak_import));
+extern volatile uint32_t native_backlight_bl_en[6] __attribute__((weak_import));
 extern volatile uint32_t sheng_thermal_pressure_level __attribute__((weak_import));
 extern volatile uint32_t sheng_sched_low_power __attribute__((weak_import));
 extern volatile uint32_t sheng_gpu_busy_pm __attribute__((weak_import));
@@ -963,6 +964,11 @@ void governorThread(void *, wait_result_t) {
     uint8_t memHiStreak = 0;
     bool brightQuiet = false;
     bool spiParked = false;
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    constexpr bool isMacOSHost = true;
+#else
+    constexpr bool isMacOSHost = false;
+#endif
     for (;;) {
         if (&sheng_system_sleeping && __atomic_load_n(&sheng_system_sleeping, __ATOMIC_ACQUIRE)) {
             if (!wasSleeping) {
@@ -1021,7 +1027,20 @@ void governorThread(void *, wait_result_t) {
         const sheng_cpufreq_policy prePolicy = currentPolicy();
         const uint16_t idleSleepMs = (!active && brightQuiet && prePolicy.poll_idle_ms < 32u)
             ? 32u : prePolicy.poll_idle_ms;
-        IOSleep(active ? prePolicy.poll_active_ms : idleSleepMs);
+        uint16_t sleepMs = active ? prePolicy.poll_active_ms : idleSleepMs;
+        if (!active) {
+            const bool backlightSignalPresent = &native_backlight_bl_en != nullptr;
+            const uint32_t backlightGate = backlightSignalPresent
+                ? __atomic_load_n(&native_backlight_bl_en[0], __ATOMIC_ACQUIRE) : 0u;
+            const uint32_t backlightMask = backlightSignalPresent
+                ? __atomic_load_n(&native_backlight_bl_en[5], __ATOMIC_ACQUIRE) : 0u;
+            const uint32_t externalActive = (&native_external_display_active &&
+                __atomic_load_n(&native_external_display_active, __ATOMIC_ACQUIRE) != 0u) ? 1u : 0u;
+            sleepMs = sheng_cpufreq_bright_idle_poll_ms(idleSleepMs, isMacOSHost, readPowerMode(),
+                readPanelOff(), readThermalLevel(), externalActive, 0, backlightSignalPresent,
+                backlightGate, backlightMask);
+        }
+        IOSleep(sleepMs);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;

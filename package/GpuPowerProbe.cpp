@@ -2779,6 +2779,7 @@ extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
 extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern volatile uint32_t native_external_display_active __attribute__((weak_import));
+extern volatile uint32_t native_backlight_bl_en[6] __attribute__((weak_import));
 extern volatile uint32_t sheng_thermal_pressure_level __attribute__((weak_import));
 bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) __attribute__((weak_import));
 void sheng_gpu_note_display_wait(void);
@@ -2955,6 +2956,11 @@ void gpuDcvsThread(void *, wait_result_t) {
         return native_adreno_method_stats[5][0] + native_adreno_method_stats[19][0] + native_adreno_method_stats[21][0];
     };
     uint32_t lastSubmits = gpuSubmits();
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+    constexpr bool isMacOSHost = true;
+#else
+    constexpr bool isMacOSHost = false;
+#endif
     bool idle = false, eligible = false, wasSleeping = false;
     static const char kArgDcvsMmioRptr[] GP_RO_CONST = "gpu-dcvs-mmio-rptr";
     const bool dcvsMmioRptr = bootArg(kArgDcvsMmioRptr, 0) != 0;
@@ -3124,15 +3130,23 @@ void gpuDcvsThread(void *, wait_result_t) {
             else if (!wantPause && pausedNow) ifpcResumeFromLoad();
         }
         eligible = sheng_gpu_dcvs_eligible(&cfg, dcvsState.cooling, gpuMc, cur);
+        uint64_t floorQuietNs = 0;
         if (tracePerf || cur != cfg.floor || active || ringPending || (cfg.allow_boost && (t < touchEnd || t < wakeEnd)) ||
             (sleepMs > 16 && busyNs >= 160000ull)) {
             floorIdleSince = t;
             sleepMs = sheng_gpu_dcvs_poll_ms(panelOff, false, tracePerf);
         } else {
-            uint64_t floorQuietNs = 0;
             absolutetime_to_nanoseconds(t - floorIdleSince, &floorQuietNs);
             sleepMs = sheng_gpu_dcvs_poll_ms(panelOff, floorQuietNs >= 500000000ull, tracePerf);
         }
+        const bool backlightSignalPresent = &native_backlight_bl_en != nullptr;
+        const uint32_t backlightGate = backlightSignalPresent
+            ? __atomic_load_n(&native_backlight_bl_en[0], __ATOMIC_ACQUIRE) : 0u;
+        const uint32_t backlightMask = backlightSignalPresent
+            ? __atomic_load_n(&native_backlight_bl_en[5], __ATOMIC_ACQUIRE) : 0u;
+        sleepMs = sheng_gpu_dcvs_bright_idle_poll_ms(sleepMs, isMacOSHost, powerMode, panelOff,
+            extActive, thermLevel, activeGpuRender, active, cur == cfg.floor,
+            floorQuietNs >= 500000000ull, backlightSignalPresent, backlightGate, backlightMask);
         if (winNs >= 10000000000ull) {
             native_gpu_dcvs[4] = (uint32_t)(winBusy * 100 / winNs);
             for (unsigned l = 1; l <= kGpuTop; ++l) {native_gpu_dcvs[4 + l] = (uint32_t)(atLevel[l] * 100 / winNs); atLevel[l] = 0;}

@@ -90,6 +90,7 @@ volatile uint32_t native_thermal_lmh[3][8];
 volatile uint32_t sheng_system_sleeping;
 volatile uint32_t native_legacy_panel_off;
 volatile uint32_t native_external_display_active;
+volatile uint32_t native_backlight_bl_en[6];
 volatile uint32_t sheng_thermal_pressure_level;
 volatile uint32_t sheng_power_mode;
 volatile uint32_t sheng_sched_low_power;
@@ -2827,6 +2828,34 @@ static int brightSavePolicyTest() {
     return 0;
 }
 
+static int brightIdleHidFastPathTest() {
+    auto poll = [](uint16_t base, int is_macos = 1, uint32_t power_mode = SHENG_CPUFREQ_PM_AUTO,
+                   uint32_t panel_off = 0u, uint32_t thermal_level = 0u, uint32_t external_active = 0u,
+                   int active = 0, int backlight_signal_present = 1, uint32_t backlight_gate_enabled = 1u,
+                   uint32_t backlight_enabled_mask = 1u) {
+        return sheng_cpufreq_bright_idle_poll_ms(base, is_macos, power_mode, panel_off, thermal_level,
+            external_active, active, backlight_signal_present, backlight_gate_enabled, backlight_enabled_mask);
+    };
+    CHECK(poll(16u) == 8u);
+    CHECK(poll(32u) == 8u);
+    CHECK(poll(8u) == 8u);
+    CHECK(poll(100u) == 100u);
+    CHECK(poll(16u, 0) == 16u);
+    CHECK(poll(16u, 1, SHENG_CPUFREQ_PM_LOW_POWER) == 16u);
+    CHECK(poll(16u, 1, SHENG_CPUFREQ_PM_HIGH_POWER) == 16u);
+    CHECK(poll(16u, 1, SHENG_CPUFREQ_PM_AUTO, 1u) == 16u);
+    CHECK(poll(16u, 1, SHENG_CPUFREQ_PM_AUTO, 0u, 1u) == 16u);
+    CHECK(poll(16u, 1, SHENG_CPUFREQ_PM_AUTO, 0u, 0u, 1u) == 16u);
+    CHECK(poll(16u, 1, SHENG_CPUFREQ_PM_AUTO, 0u, 0u, 0u, 1) == 16u);
+    CHECK(poll(32u, 1, SHENG_CPUFREQ_PM_AUTO, 0u, 0u, 0u, 0, 0) == 32u);
+    CHECK(poll(16u, 1, SHENG_CPUFREQ_PM_AUTO, 0u, 0u, 0u, 0, 1, 0u) == 16u);
+    CHECK(poll(16u, 1, SHENG_CPUFREQ_PM_AUTO, 0u, 0u, 0u, 0, 1, 1u, 0u) == 16u);
+    CHECK(poll(16u, 1, SHENG_CPUFREQ_PM_AUTO, 0u, 0u, 0u, 0, 1, 1u, 4u) == 16u);
+    CHECK(poll(32u, 1, SHENG_CPUFREQ_PM_AUTO, 0u, 0u, 0u, 0, 1, 1u, 2u) == 8u);
+    CHECK(poll(16u, 1, SHENG_CPUFREQ_PM_AUTO, 0u, 0u, 0u, 0, 1, 1u, 3u) == 8u);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     const std::string scenario(argv[1]);
@@ -2855,6 +2884,7 @@ int main(int argc, char **argv) {
     else if (scenario == "bright-idle-l3") result = brightIdleL3Test();
     else if (scenario == "panel-off-park") result = panelOffParkTest();
     else if (scenario == "bright-save-policy") result = brightSavePolicyTest();
+    else if (scenario == "bright-idle-fast-path") result = brightIdleHidFastPathTest();
     else { std::fprintf(stderr, "unknown scenario: %s\n", argv[1]); return 2; }
     std::printf("PASS cpufreq snapshot %s: %u checks\n", scenario.c_str(), checks.load(std::memory_order_relaxed));
     return result;

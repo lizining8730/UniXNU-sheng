@@ -238,6 +238,23 @@ static inline unsigned sheng_gpu_dcvs_poll_ms(bool panel_off, bool idle_at_floor
     return idle_at_floor ? 100u : 16u;
 }
 
+/* Only the 100 ms bright-desktop floor interval has a faster macOS path, and only when the
+ * panel is provably lit by live BL_EN telemetry. Missing/disabled/off evidence and every
+ * active, non-AUTO, thermal, external-display or non-desktop state keep the old interval. */
+static inline unsigned sheng_gpu_dcvs_bright_idle_poll_ms(
+    unsigned baseline_ms, bool is_macos, uint32_t power_mode, bool panel_off,
+    bool external_active, uint32_t thermal_level, bool active_gpu_render,
+    bool active, bool at_floor, bool idle_at_floor, bool backlight_signal_present,
+    uint32_t backlight_gate_enabled, uint32_t backlight_enabled_mask)
+{
+    if (baseline_ms != 100u || !is_macos || power_mode != SHENG_GPU_PM_AUTO || panel_off ||
+        external_active || thermal_level != 0u || active_gpu_render || active || !at_floor ||
+        !idle_at_floor || !backlight_signal_present || backlight_gate_enabled == 0u ||
+        (backlight_enabled_mask & 0x3u) == 0u)
+        return baseline_ms;
+    return 16u;
+}
+
 static inline bool sheng_gpu_dcvs_eligible(const ShengGpuDcvsConfig *cfg, bool cooling, int32_t gpu_mc, unsigned cur)
 {
     const unsigned top = (cfg->max_level >= 1u && cfg->max_level <= SHENG_GPU_TOP) ? cfg->max_level : SHENG_GPU_TOP;

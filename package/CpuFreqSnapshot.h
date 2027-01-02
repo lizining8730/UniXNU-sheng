@@ -127,6 +127,23 @@ static inline int sheng_cpufreq_bright_quiet_step(
     return *quiet_ns >= 200000000ull ? 1 : 0;
 }
 
+/* Shorten only the idle HID sampling interval on a confirmed-lit macOS desktop in AUTO with
+ * no thermal pressure. Missing BL_EN telemetry or a disabled/off BL_EN gate falls back to
+ * the existing interval; active boosts and every other policy leave it untouched. */
+static inline uint16_t sheng_cpufreq_bright_idle_poll_ms(
+    uint16_t baseline_ms, int is_macos, uint32_t power_mode, uint32_t panel_off,
+    uint32_t thermal_level, uint32_t external_active, int active,
+    int backlight_signal_present, uint32_t backlight_gate_enabled,
+    uint32_t backlight_enabled_mask)
+{
+    if (baseline_ms <= 8u || (baseline_ms != 16u && baseline_ms != 32u) || !is_macos ||
+        active || power_mode != SHENG_CPUFREQ_PM_AUTO || panel_off != 0u ||
+        thermal_level != 0u || external_active != 0u || !backlight_signal_present ||
+        backlight_gate_enabled == 0u || (backlight_enabled_mask & 0x3u) == 0u)
+        return baseline_ms;
+    return 8u;
+}
+
 /* Under bright_save, suppress the 50% P-domain quiet_floor on light idle (busy < 150 pm) so d1
  * drops to 499 MHz and releases the shared SM8550 VDD_APC1 rail (letting d2 drop from 1708 to 595 MHz). */
 static inline int sheng_cpufreq_use_p_quiet_floor(

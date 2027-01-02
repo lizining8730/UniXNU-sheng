@@ -240,6 +240,37 @@ void testBrightSaveDesktopFloor() {
     sheng_gpu_dcvs_apply_bright_save(&offCfg, SHENG_GPU_PM_AUTO, false, false, false);
     CHECK(offCfg.floor == 3);
 }
+
+void testBrightIdleFastPoll() {
+    auto poll = [](unsigned base, bool is_macos = true, uint32_t power_mode = SHENG_GPU_PM_AUTO,
+                   bool panel_off = false, bool external_active = false, uint32_t thermal_level = 0u,
+                   bool active_gpu_render = false, bool active = false, bool at_floor = true,
+                   bool idle_at_floor = true, bool backlight_signal_present = true,
+                   uint32_t backlight_gate_enabled = 1u, uint32_t backlight_enabled_mask = 1u) {
+        return sheng_gpu_dcvs_bright_idle_poll_ms(base, is_macos, power_mode, panel_off,
+            external_active, thermal_level, active_gpu_render, active, at_floor, idle_at_floor,
+            backlight_signal_present, backlight_gate_enabled, backlight_enabled_mask);
+    };
+    CHECK(poll(100u) == 16u);
+    CHECK(poll(16u) == 16u);
+    CHECK(poll(250u) == 250u);
+    CHECK(poll(100u, false) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_LOW_POWER) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_HIGH_POWER) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, true) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, true) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 1u) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 0u, true) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 0u, false, true) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 0u, false, false, false) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 0u, false, false, true, false) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 0u, false, false, true, true, false) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 0u, false, false, true, true, true, 0u) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 0u, false, false, true, true, true, 1u, 0u) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 0u, false, false, true, true, true, 1u, 4u) == 100u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 0u, false, false, true, true, true, 1u, 2u) == 16u);
+    CHECK(poll(100u, true, SHENG_GPU_PM_AUTO, false, false, 0u, false, false, true, true, true, 1u, 3u) == 16u);
+}
 } // namespace
 
 int main() {
@@ -249,6 +280,7 @@ int main() {
     testActiveFloorAndAntiSawtoothHysteresis();
     testThermalHeadroomAndCoolingHysteresis();
     testBrightSaveDesktopFloor();
+    testBrightIdleFastPoll();
     if (gFails) {
         std::fprintf(stderr, "gpu_dcvs_policy_host: %d failures\n", gFails);
         return 1;
